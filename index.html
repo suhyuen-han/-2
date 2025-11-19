@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>키보드 사운드 x 도형 애니메이션</title>
+  <style>
+    :root { --bg:#1c1d21; --fg:#c8d6e5; }
+    html, body {
+      margin:0;
+      height:100%;
+      background:#1c1d21;  /* 차가운 진회색 */
+      overflow:hidden;
+      color:var(--fg);
+      font-family: ui-sans-serif, system-ui, -apple-system;
+    }
+    #stage {
+      position:fixed;
+      inset:0;
+      display:block;
+    }
+    .hud {
+      position:fixed;
+      left:16px;
+      bottom:16px;
+      background:rgba(255,255,255,0.05);
+      border-radius:16px;
+      padding:12px 14px;
+      line-height:1.2;
+      user-select:none;
+      pointer-events:none;
+      box-shadow:0 10px 30px rgba(0,0,0,0.35);
+      max-width:min(90vw,520px);
+      font-size:13px;
+    }
+    .last-key {
+      font-size:28px;
+      font-weight:700;
+      margin-bottom:4px;
+      letter-spacing:.02em;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <div class="hud">
+    <div class="last-key" id="lastKey">READY</div>
+    <div>
+      R = 와이프 /
+      E = 3단 파동 /
+      W = 모서리에서 눌리는 공 /
+      T = 샤방 링 /
+      Y = 위에 틈 있는 도넛 둘레 그려지기
+    </div>
+  </div>
+
+  <script>
+    // =====================
+    // 키 & 사운드 설정
+    // =====================
+    const KEY_CONFIG = {
+      r:{ sound:"r.mp3" },
+      e:{ sound:"e.mp3" },
+      w:{ sound:"w.mp3" },
+      t:{ sound:"t.mp3" },
+      y:{ sound:"y.mp3" }
+    };
+    const SUPPORTED_KEYS = ["r","e","w","t","y"];
+
+    function preloadSounds(){
+      SUPPORTED_KEYS.forEach(k=>{
+        const src = KEY_CONFIG[k]?.sound;
+        if(!src) return;
+        const a = new Audio(src);
+        a.preload = "auto";
+      });
+    }
+
+    function playSoundForKey(k){
+      const src = KEY_CONFIG[k]?.sound;
+      if(!src) return;
+      const a = new Audio(src);
+      a.play().catch(()=>{});
+    }
+
+    // =====================
+    // 캔버스 셋업
+    // =====================
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d");
+    const viewport = { w:0, h:0, dpr:1 };
+
+    function resize(){
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      viewport.w = w;
+      viewport.h = h;
+      viewport.dpr = dpr;
+
+      canvas.width  = w*dpr;
+      canvas.height = h*dpr;
+      canvas.style.width  = w+"px";
+      canvas.style.height = h+"px";
+
+      ctx.setTransform(dpr,0,0,dpr,0,0);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    const particles = [];
+
+    // =====================
+    // R : 와이프
+    // =====================
+    let wipeDir = false;
+    function startWipe(){
+      const w = viewport.w * 0.85;
+      const h = viewport.h * 0.35;
+      particles.push({
+        type:"wipe",
+        x:(viewport.w - w)/2,
+        y:(viewport.h - h)/2,
+        w,h,
+        dir: wipeDir ? "ltr" : "rtl",
+        life:0.45,
+        maxLife:0.45
+      });
+      wipeDir = !wipeDir;
+    }
+
+    // =====================
+    // E : 3단 파동
+    // =====================
+    function makeWave(delay, scaleMul, speedMul, fadeEnd){
+      return {
+        type:"wave",
+        r: Math.min(viewport.w, viewport.h) * 0.30 * scaleMul,
+        life:(1.0/speedMul)*1.6,
+        maxLife:(1.0/speedMul)*1.6,
+        delay,
+        phase:Math.random()*Math.PI*2,
+        fadeEnd
+      };
+    }
+    function startPulse(){
+      particles.push(makeWave(0.00,1.00,1.4,0.70));
+      particles.push(makeWave(0.18,1.25,1.2,0.55));
+      particles.push(makeWave(0.45,1.75,0.50,0.00));
+    }
+
+    // =====================
+    // W : 모서리에서 눌리는 공
+    // =====================
+    function startBlob(){
+      const baseR = Math.max(viewport.w, viewport.h)*0.42;
+      const life = 1.6;
+      const seed = Math.random()*Math.PI*2;
+
+      const corner = Math.floor(Math.random()*4);
+      let x,y,vx,vy;
+      const speed = Math.max(viewport.w, viewport.h)*0.28;
+
+      if(corner===0){ x=-baseR*0.7;           y=-baseR*0.7;           vx=speed;  vy=speed;  }
+      if(corner===1){ x=viewport.w+baseR*0.7; y=-baseR*0.7;           vx=-speed; vy=speed;  }
+      if(corner===2){ x=viewport.w+baseR*0.7; y=viewport.h+baseR*0.7; vx=-speed; vy=-speed; }
+      if(corner===3){ x=-baseR*0.7;           y=viewport.h+baseR*0.7; vx=speed;  vy=-speed; }
+
+      particles.push({
+        type:"blob",
+        x,y,vx,vy,
+        r:baseR,
+        t:0,
+        life,
+        maxLife:life,
+        seed
+      });
+    }
+
+    // =====================
+    // T : 샤방 링
+    // =====================
+    const RING_COLORS = [
+      "#c89a85", // 피치 브라운
+      "#efb8c6", // 소프트 핑크
+      "#b7ced7", // 파우더 민트
+      "#dddddd"  // 연회색
+    ];
+    const pick = arr => arr[(Math.random()*arr.length)|0];
+
+    function sampleAroundCenter(){
+      const cx = viewport.w/2;
+      const cy = viewport.h/2;
+      const spread = Math.min(viewport.w, viewport.h) * 0.22;
+
+      let u1 = Math.random();
+      let u2 = Math.random();
+      let R = Math.sqrt(-2 * Math.log(u1));
+      let theta = 2 * Math.PI * u2;
+
+      let gx = R * Math.cos(theta);
+      let gy = R * Math.sin(theta);
+
+      return {
+        x: cx + gx * spread + (Math.random()-0.5)*30,
+        y: cy + gy * spread + (Math.random()-0.5)*30
+      };
+    }
+
+    function spawnRing(x,y){
+      particles.push({
+        type:"ring",
+        x,y,
+        baseR: 10 + Math.random()*30,
+        grow : 10 + Math.random()*30,
+        delay: Math.abs(
+          (Math.random()*0.25) + (Math.random()-0.5)*1.0
+        ), // 시간차 다양
+        life: 0.25 + Math.random()*0.30,
+        elapsed: 0,
+        color: pick(RING_COLORS)
+      });
+    }
+
+    function startRings(){
+      for(let i=0;i<12;i++){
+        let {x,y} = sampleAroundCenter();
+        let ok=false, tries=0;
+        while(!ok && tries<40){
+          ok=true;
+          for(const p of particles){
+            if(p.type!=="ring") continue;
+            const dx=x-p.x, dy=y-p.y;
+            if(Math.hypot(dx,dy) < 22){
+              ok=false;
+              const pos = sampleAroundCenter();
+              x=pos.x; y=pos.y;
+              break;
+            }
+          }
+          tries++;
+        }
+        spawnRing(x,y);
+      }
+    }
+
+    // =====================
+    // Y : 도넛 – 빠르게 생겼다가, 천천히 사라지는 버전
+    // =====================
+    function startYDonut(){
+      const cx = viewport.w / 2;
+      const cy = viewport.h / 2;
+
+      const outerR = Math.min(viewport.w, viewport.h) * 0.38;
+      const thickness = outerR * 0.28;
+      const innerR = outerR - thickness;
+
+      const life = 1.8;  // 전체 시간 (생성+소멸)
+
+      particles.push({
+        type:"yDonut",
+        cx, cy,
+        outerR,
+        innerR,
+        life,
+        maxLife: life,
+        color: "#d7c493",
+        startAngle: Math.random() * Math.PI * 2
+      });
+    }
+
+    // =====================
+    // DRAW LOOP
+    // =====================
+    function draw(){
+      ctx.clearRect(0,0,viewport.w,viewport.h);
+      const dt = 1/60;
+
+      for(let i=particles.length-1;i>=0;i--){
+        const p = particles[i];
+
+        // ---- T : ring (원 → 안에서 비워지며 링이 됨) ----
+        if(p.type==="ring"){
+          if(p.delay>0){
+            p.delay -= dt;
+            continue;
+          }
+
+          p.elapsed += dt;
+          if(p.elapsed >= p.life){
+            particles.splice(i,1);
+            continue;
+          }
+
+          const t = p.elapsed / p.life;           // 0 → 1
+          const outerR = p.baseR + p.grow * t;
+          let innerR = 0;
+
+          if(t <= 0.3){
+            innerR = 0; // 초반엔 꽉 찬 원
+          } else {
+            const innerNorm = Math.min(1,(t-0.3)/0.7);
+            innerR = outerR * innerNorm * 0.98;
+          }
+
+          ctx.save();
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, outerR, 0, Math.PI*2, false);
+          if(innerR > 0){
+            ctx.arc(p.x, p.y, innerR, 0, Math.PI*2, true);
+          }
+          ctx.fill();
+          ctx.restore();
+          continue;
+        }
+
+        // ---- ring 빼고 공통 life ----
+        p.life -= dt;
+        if(p.life <= 0){
+          particles.splice(i,1);
+          continue;
+        }
+
+        // ---- R : WIPE ----
+        if(p.type==="wipe"){
+          const prog = 1 - (p.life/p.maxLife);
+          const remainW = Math.max(0, p.w*(1-prog));
+          ctx.fillStyle = "#ffffff";
+          if(p.dir==="rtl") ctx.fillRect(p.x, p.y, remainW, p.h);
+          else ctx.fillRect(p.x+(p.w-remainW), p.y, remainW, p.h);
+        }
+
+        // ---- E : WAVES ----
+        else if(p.type==="wave"){
+          if(p.delay>0){ p.delay-=dt; continue; }
+          const cx = viewport.w/2;
+          const cy = viewport.h/2;
+          const t = 1 - (p.life/p.maxLife);
+          const scale = 1 + Math.sin(t*6 + p.phase)*0.11;
+          const alpha = (1-t) * (0.9 - p.fadeEnd * t);
+          ctx.beginPath();
+          ctx.arc(cx, cy, p.r*scale, 0, Math.PI*2);
+          ctx.fillStyle=`rgba(255,94,58,${alpha})`;
+          ctx.fill();
+        }
+
+        // ---- W : BLOB ----
+        else if(p.type==="blob"){
+          p.t += dt;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+
+          const age = 1 - (p.life/p.maxLife);
+          const jiggle = Math.sin(p.t*2.4)*0.025*(1-age*0.7);
+          const baseScale = 1 + jiggle;
+          const deformAmp = 0.04 + 0.08*age;
+          const k = 2.0, spin = 0.9;
+          const steps = 160;
+
+          ctx.beginPath();
+          for(let s=0; s<=steps; s++){
+            const a = (s/steps)*Math.PI*2;
+            const d = 0.5*(1 + Math.cos(k*a + p.seed + p.t*spin));
+            const rr = p.r * baseScale * (1 - deformAmp * d);
+            const X = p.x + rr * Math.cos(a);
+            const Y = p.y + rr * Math.sin(a);
+            if(s===0) ctx.moveTo(X,Y); else ctx.lineTo(X,Y);
+          }
+          ctx.closePath();
+          ctx.fillStyle="rgba(235,235,235,0.95)";
+          ctx.shadowColor="rgba(0,0,0,0.28)";
+          ctx.shadowBlur=20;
+          ctx.fill();
+          ctx.shadowBlur=0;
+        }
+
+        // ---- Y : 도넛 – 빠르게 생겼다가, 천천히 사라지게 ----
+        else if(p.type === "yDonut"){
+          // 지난 시간 (0 → maxLife)
+          const elapsed = p.maxLife - p.life;
+          const norm = Math.min(1, Math.max(0, elapsed / p.maxLife)); // 0 → 1
+
+          const createFrac = 0.25; // 앞 25% 시간은 "생성"
+
+          let arcProgress; // 0~1 : 얼마나 많이 둘레가 그려졌는지
+          let alpha;       // 0~1 : 전체 투명도
+
+          if(norm < createFrac){
+            // ▷ 빠르게 생기기 (짧은 시간 안에 쭉 그려짐)
+            const u = norm / createFrac;   // 0~1
+            // 살짝 빠르게 치고 올라오는 느낌 (ease-out)
+            arcProgress = 1 - (1-u)*(1-u);
+            alpha = 1;
+          } else {
+            // ▷ 도넛은 다 그려진 상태, 여기서 서서히 사라짐
+            arcProgress = 1;
+            const u = (norm - createFrac) / (1 - createFrac); // 0~1
+            // 천천히 꺼지는 느낌 (처음엔 거의 그대로, 끝에 가서 사라짐)
+            alpha = 1 - u*u;
+          }
+
+          const start = p.startAngle;
+          const end   = start + Math.PI * 2 * arcProgress;
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          // 바깥 원
+          ctx.arc(p.cx, p.cy, p.outerR, start, end, false);
+          // 안쪽 원(반대로 돌아와서 도넛)
+          ctx.arc(p.cx, p.cy, p.innerR, end, start, true);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      requestAnimationFrame(draw);
+    }
+    requestAnimationFrame(draw);
+
+    // =====================
+    // 키 입력 (e.code로 처리 → 자판 배열 상관없이 동작)
+    // =====================
+    const lastKeyEl = document.getElementById("lastKey");
+
+    window.addEventListener("keydown", e=>{
+      if(e.repeat) return;
+
+      let k = null;
+      switch(e.code){       // 물리 키 위치 기준
+        case "KeyR": k="r"; break;
+        case "KeyE": k="e"; break;
+        case "KeyW": k="w"; break;
+        case "KeyT": k="t"; break;
+        case "KeyY": k="y"; break;
+        default: return;
+      }
+
+      lastKeyEl.textContent = k.toUpperCase();
+
+      if(k==="r")      startWipe();
+      else if(k==="e") startPulse();
+      else if(k==="w") startBlob();
+      else if(k==="t") startRings();
+      else if(k==="y") startYDonut();
+
+      playSoundForKey(k);
+    });
+
+    preloadSounds();
+  </script>
+</body>
+</html>
